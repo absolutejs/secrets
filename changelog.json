@@ -6,6 +6,33 @@
 			"changes": [
 				{
 					"kind": "fixed",
+					"summary": "Depends on @absolutejs/telemetry 0.4.0, so an app installs one copy"
+				},
+				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Upgrade @absolutejs/agency to 0.8.0 alongside this release (agency 0.8 itself requires drizzle-orm 1.0.0-rc.6 if you use its Drizzle stores).",
+						"manual": true
+					},
+					"summary": "Requires @absolutejs/agency 0.8: the peer range moves from >=0.7.1 <0.8.0 to >=0.8.0 <0.9.0",
+					"symbols": [
+						"createCredentialOperationBroker",
+						"CredentialOperationBroker",
+						"CredentialOperationBrokerOptions",
+						"CredentialOperationContext",
+						"CredentialOperationEvent",
+						"CredentialOperationResult",
+						"CredentialOperationInput"
+					]
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.10.0"
+		},
+		{
+			"changes": [
+				{
+					"kind": "fixed",
 					"summary": "Builds its manifest with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, setting defaults were skipped and tools were refused when called",
 					"symbols": [
 						"manifest"
