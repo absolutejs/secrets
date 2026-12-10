@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Builds its manifest with typebox 1.x, which @absolutejs/manifest 0.10 requires; with @sinclair/typebox, setting defaults were skipped and tools were refused when called",
+					"symbols": [
+						"manifest"
+					]
+				}
+			],
+			"date": "2026-12-10",
+			"version": "0.9.9"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "License: production use depends on good standing under any commercial agreement with the Licensor, and the license gains a termination clause with a 30-day cure period"
 				}
