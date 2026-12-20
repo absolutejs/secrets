@@ -1,0 +1,38 @@
+{
+  "algorithm": "Ed25519",
+  "trust": "Temporary local signing key. No CI trust granted.",
+  "publicKey": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAF08ynCrH8eh2BCdEGuFqcH8mewA8VD7extp2ILEXOc0=\n-----END PUBLIC KEY-----\n",
+  "signed": {
+    "commit": "ff6ef07c1464ee6892f1c8990954b27ffed9f49c",
+    "tree": "86c2b410d8b120e40296f321635789fe5bde692b",
+    "repository": "https://github.com/absolutejs/secrets.git",
+    "platform": "linux",
+    "architecture": "x64",
+    "bun": "1.4.2",
+    "scope": "Local package checks and signed tarball. CI builds independently.",
+    "environment": {
+      "NODE_OPTIONS": "--max-old-space-size=1320",
+      "TELEMETRY_OFF": "1"
+    },
+    "artifact": "secrets.tgz",
+    "artifactSha256": "d0b9c4513b544f9ff177bf1cd246144328a9adcf041209edeb0d4230fb1a7968",
+    "logSha256": "259b2f38a3aa7ce83f4bad226b4b7fa5d9e994ab193505f82e745f5e314c7ef9",
+    "proof": {
+      "bun": "1.4.2",
+      "command": [
+        "bash",
+        "-c",
+        "set -eo pipefail\nbun install --frozen-lockfile\nbun run check:package\nbun pm pack --ignore-scripts --quiet --filename \"$W/secrets.tgz\"\nsha256sum \"$W/secrets.tgz\"\ncd ../doctor;export SECRETS_SPEC=file:$W/secrets.tgz;bun tests/secrets-consumer.mjs;DOCTOR_OVERRIDE=1 ABSOLUTE_SPEC=0.20.0-beta.567 bun tests/secrets-consumer.mjs"
+      ],
+      "contractVersion": 1,
+      "createdAt": "2026-12-20T19:39:10.965Z",
+      "sourceTree": "86c2b410d8b120e40296f321635789fe5bde692b",
+      "attestation": {
+        "algorithm": "ed25519",
+        "keyId": "60b1a5bf32bb764ac43d60b3047f7b7dbdd4b5b83f33e6b6a37a754cef38f577",
+        "signature": "peUF4kwERkXi8vQ5YUTkQOXxLpPbwxr3G67Q4NXC3VCQppoJTtN3AjtAkTgVukW8UROj3SeJyVm5uwAfKccUAQ=="
+      }
+    }
+  },
+  "signatureOfCompactJson": "mtSNg1itgwJqdO22giuRxDuez51XcSstxWFgMYHPoEvnwbJEW61a8CSEtKbPgcj1aR3Acy1upD/9A9m1fGn0BA=="
+}
