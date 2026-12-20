@@ -270,6 +270,53 @@ take everything down.
 It is NOT a security construct — 8 hex chars has only 32 bits of entropy.
 Treat it as a tag, not a token.
 
+## Health checks
+
+`@absolutejs/secrets/health` gives a status page its checks, for
+[`@absolutejs/health`](https://github.com/absolutejs/health):
+
+```ts
+import { createHealthChecker } from "@absolutejs/health";
+import { createSecretsHealthChecks } from "@absolutejs/secrets/health";
+
+const checker = createHealthChecker({
+  checks: createSecretsHealthChecks({
+    // Secrets the app can't work without.
+    required: ["DATABASE_URL", "STRIPE_SECRET_KEY"],
+  }),
+});
+```
+
+| Check | Warns | Fails |
+|---|---|---|
+| `secrets_lookup` | a lookup failed or hasn't finished for a minute, or some names are refused while others are read | 3 in a row or half of them; at once for a refused credential |
+| `secrets_required` | never | a name in `required` had no value when last looked up. Left out without `required` |
+| `secrets_file_reading` | the encrypted file couldn't be opened once | at once for a wrong master key, a damaged file or one that disappeared; 3 in a row |
+| `secrets_file_saving` | a save failed, for example on a locked file | at once when the disk is full or the file can't be written; 3 in a row |
+| `secrets_rotation` | `rotate()` failed or gave no new value | 3 in a row or half of them |
+| `secrets_listeners` | an `onRotate` listener failed, until it takes a new value, unsubscribes or the broker is disposed | 3 in a row or half of them |
+| `secrets_audit` | 1% of the calls to the `audit` hook failed | never: secrets are still read |
+| `secrets_grants` | reading or saving a grant or a delivery failed | 3 in a row or half of them |
+| `secrets_operations` | a provider failed, its credential isn't stored, or its answer held the credential | 3 in a row or half of them, per provider; at once for a refused credential |
+| `secrets_operation_events` | `emit` failed | 3 in a row or half of them: agents can't use credentials without it |
+| `secrets_reviews` | a delivery is uncertain, or started 10 minutes ago and never finished | never |
+
+A process that stops while saving leaves `<file>.lock` behind, and every later
+save fails. `secrets_file_saving` says so: if nothing is saving, remove it.
+
+Everything records as it runs, and quiet is never broken. A check never looks a
+secret up itself. Lookups that find nothing, requests a grant refuses, and work
+the app cancelled aren't failures. All checks are for the team; `describe` can
+make one public. Messages never hold a value, a name, a path, a tenant or a
+grant; `observed.missing` lists the names you gave in `required`.
+
+Options: `required`, `windowMs` (15 min), `failAfter` (3), `warnShare` (0.01, for
+the `audit` hook; anything else warns at one), `stuckAfterMs` (1 min),
+`abandonedAfterMs` (10 min), `reviews` (read the deliveries to review from your
+own store), `graceMs` (2 min after start, while a failing check passes with
+`observed.wouldBe`), `exclude`, `describe` and `group`. The log is per process:
+each instance reports what it saw itself.
+
 ## What v0.0.1 does NOT include
 
 - Vendored AWS / Vault / Doppler / Infisical adapters (siblings, later).

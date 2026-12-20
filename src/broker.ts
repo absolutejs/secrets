@@ -29,6 +29,16 @@ import {
   tracerOrNoop,
   type TracerProvider,
 } from "@absolutejs/telemetry";
+import {
+  forgetSecretName,
+  recordListener,
+  recordSecretFound,
+  recordSecretsFailure,
+  recordSecretsSuccess,
+  secretsPartId,
+  watchHook,
+  watchSecrets,
+} from "./healthLog";
 
 export type SecretValue = {
   /** The plaintext secret. Treat as poison: never log, never serialize. */
@@ -821,23 +831,29 @@ export const encryptedFileAdapter = (
     cache = data;
   };
 
+  const part = `${secretsPartId(options)}`;
+  const reading = <Result>(run: () => Promise<Result>) =>
+    mutate(() => watchSecrets("fileRead", part, run));
+  const writing = <Result>(run: () => Promise<Result>) =>
+    mutate(() => watchSecrets("fileWrite", part, run));
+
   return {
-    fetch: (name) => mutate(async () => (await load(true)).get(name) ?? null),
-    list: () => mutate(async () => Array.from((await load(true)).keys())),
+    fetch: (name) => reading(async () => (await load(true)).get(name) ?? null),
+    list: () => reading(async () => Array.from((await load(true)).keys())),
     put: (name, value) =>
-      mutate(async () => {
+      writing(async () => {
         const data = new Map(await load());
         data.set(name, value);
         await save(data);
       }),
     remove: (name) =>
-      mutate(async () => {
+      writing(async () => {
         const data = new Map(await load());
         data.delete(name);
         await save(data);
       }),
     rotate: (name) =>
-      mutate(async () => {
+      writing(async () => {
         const data = new Map(await load());
         const previous = data.get(name) ?? null;
         const next = rotate(name, previous);
@@ -1072,7 +1088,9 @@ export const createSecretBroker = (
       cache.delete(name);
     }
   };
-  const rotationListeners = new Map<string, Set<RotationListener>>();
+  const part = `broker:${secretsPartId({})}`;
+  // Each listener has a symbol, so one that missed a rotation can be told apart.
+  const rotationListeners = new Map<string, Map<RotationListener, symbol>>();
   let disposed = false;
   let draining = false;
   // 0.3.0: OTel tracer (noop when options.tracerProvider unset).
@@ -1103,32 +1121,33 @@ export const createSecretBroker = (
   ) => {
     const set = rotationListeners.get(name);
     if (!set || set.size === 0) return;
-    for (const listener of set) {
-      try {
-        const ret = listener({ at, fingerprint, name, value });
-        if (ret && typeof (ret as Promise<void>).then === "function") {
-          (ret as Promise<void>).catch((error) => {
-            console.error("[secrets] rotation listener rejected:");
-          });
-        }
-      } catch (error) {
-        console.error("[secrets] rotation listener threw:");
-      }
+    for (const [listener, id] of set) {
+      const took = (ok: boolean) => {
+        // One that unsubscribed meanwhile holds nothing any more.
+        if (rotationListeners.get(name)?.get(listener) === id)
+          recordListener(id, ok);
+      };
+      watchHook(
+        "listeners",
+        part,
+        () => listener({ at, fingerprint, name, value }),
+        () => {
+          took(false);
+          console.error("[secrets] rotation listener failed");
+        },
+        () => took(true),
+      );
     }
   };
 
   const fireAudit = (event: AuditEvent) => {
     if (!audit) return;
-    try {
-      const result = audit(event);
-      if (result && typeof (result as Promise<void>).then === "function") {
-        (result as Promise<void>).catch((error) => {
-          console.error("[secrets] audit hook rejected:");
-        });
-      }
-    } catch (error) {
-      console.error("[secrets] audit hook threw:");
-    }
+    watchHook(
+      "audit",
+      part,
+      () => audit(event),
+      () => console.error("[secrets] audit hook failed"),
+    );
   };
 
   const cacheEntry = (name: string, value: string, now: number): CacheEntry => {
@@ -1140,6 +1159,24 @@ export const createSecretBroker = (
     if (cache.get(name)?.value !== value) forget(name);
     cache.set(name, entry);
     return entry;
+  };
+
+  // The store as a whole and each name are told apart: one name that is always
+  // refused must not hide behind the others, nor look like a store that is down.
+  const lookUp = async (name: string) => {
+    try {
+      const value = await watchSecrets("lookup", part, async () => {
+        const found = await options.adapter.fetch(name);
+        if (found !== null && typeof found !== "string")
+          throw Error("Secret adapter returned something else than text");
+        return found;
+      });
+      recordSecretsSuccess("lookup", `name:${part}:${name}`);
+      return value;
+    } catch (error) {
+      recordSecretsFailure("lookup", `name:${part}:${name}`, error);
+      throw error;
+    }
   };
 
   const resolveOne = async (name: string, valid: () => boolean) => {
@@ -1174,9 +1211,9 @@ export const createSecretBroker = (
       }
       counters.resolveMisses += 1;
       span.setAttribute("secrets.cache", "miss");
-      const value = await options.adapter.fetch(name);
-      if (!valid() || (value !== null && typeof value !== "string"))
-        throw Error("Secret fetch invalidated");
+      const value = await lookUp(name);
+      if (!valid()) throw Error("Secret fetch invalidated");
+      recordSecretFound(name, value !== null);
       if (value === null) {
         fireAudit({ at: now, event: "resolve.miss", name });
         forget(name);
@@ -1216,7 +1253,8 @@ export const createSecretBroker = (
   const rotateOne = async (name: string, valid: () => boolean) => {
     if (disposed) throw new Error("Broker is disposed");
 
-    if (!options.adapter.rotate) {
+    const { adapter } = options;
+    if (!adapter.rotate) {
       throw new Error("Adapter does not support rotate()");
     }
     // 0.3.0: span the rotation. The pre-rotation fingerprint isn't
@@ -1226,9 +1264,14 @@ export const createSecretBroker = (
       attributes: { [ABS_ATTRS.secretName]: name },
     });
     try {
-      const next = await options.adapter.rotate(name);
-      if (!valid() || typeof next !== "string" || !next)
-        throw Error("Secret rotation invalidated");
+      const next = await watchSecrets("rotation", part, async () => {
+        const rotated = await adapter.rotate?.(name);
+        if (typeof rotated !== "string" || !rotated)
+          throw Error("Secret adapter returned no new value");
+        return rotated;
+      });
+      if (!valid()) throw Error("Secret rotation invalidated");
+      recordSecretFound(name, true);
       const now = clock();
       const entry = cacheEntry(name, next, now);
       counters.rotates += 1;
@@ -1268,6 +1311,7 @@ export const createSecretBroker = (
       : serialized(name, (valid) => rotateOne(name, valid));
   const invalidate: SecretBroker["invalidate"] = (name) => {
     cancel(name);
+    forgetSecretName(name);
     if (name === undefined) {
       for (const key of cache.keys()) forget(key);
     } else {
@@ -1365,13 +1409,15 @@ export const createSecretBroker = (
   const onRotate: SecretBroker["onRotate"] = (name, listener) => {
     let set = rotationListeners.get(name);
     if (!set) {
-      set = new Set();
+      set = new Map();
       rotationListeners.set(name, set);
     }
-    set.add(listener);
+    if (!set.has(listener)) set.set(listener, Symbol("listener"));
     return () => {
       const current = rotationListeners.get(name);
       if (!current) return;
+      const id = current.get(listener);
+      if (id) recordListener(id, true);
       current.delete(listener);
       if (current.size === 0) rotationListeners.delete(name);
     };
@@ -1383,6 +1429,8 @@ export const createSecretBroker = (
       disposed = true;
       cache.clear();
       history.clear();
+      for (const listeners of rotationListeners.values())
+        for (const id of listeners.values()) recordListener(id, true);
       rotationListeners.clear();
     },
     drain: () => {
