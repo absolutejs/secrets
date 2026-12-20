@@ -114,7 +114,7 @@ describe("secrets 0.3.0 — OTel via @absolutejs/telemetry", () => {
       adapter: broken,
       tracerProvider: provider,
     });
-    await expect(broker.resolve("any")).rejects.toThrow("adapter timeout");
+    await expect(broker.resolve("any")).rejects.toThrow("Secret adapter failed");
     const span = spans.find((s) => s.name === "secrets.resolve");
     expect(span!.status?.code).toBe(2);
     expect(span!.exception).toBeInstanceOf(Error);

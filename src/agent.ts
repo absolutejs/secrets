@@ -1,6 +1,8 @@
 export {
   createCredentialOperationBroker,
   createMemoryCredentialGrantStore,
+  credentialSecretPath,
+  type Delivery,
   type CredentialGrant,
   type CredentialGrantStore,
   type CredentialOperationBroker,

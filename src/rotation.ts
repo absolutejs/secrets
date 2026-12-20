@@ -22,10 +22,10 @@ export const defineSecretOverlapRotation = (input: {
   if (
     !validVersion(input.currentVersion) ||
     !validVersion(input.previousVersion) ||
-    input.currentVersion === input.previousVersion
+    input.currentVersion <= input.previousVersion
   )
     throw new Error(
-      "Secret rotation versions must be distinct positive integers",
+      "Secret rotation versions must be increasing positive integers",
     );
   if (
     !Number.isSafeInteger(input.overlapExpiresAt) ||
@@ -36,10 +36,12 @@ export const defineSecretOverlapRotation = (input: {
     );
   if (
     input.verifiedAt !== undefined &&
-    (!Number.isSafeInteger(input.verifiedAt) || input.verifiedAt < 0)
+    (!Number.isSafeInteger(input.verifiedAt) ||
+      input.verifiedAt < 0 ||
+      input.verifiedAt >= input.overlapExpiresAt)
   )
     throw new Error(
-      "Secret rotation verification must be a non-negative timestamp",
+      "Secret rotation verification must be inside the overlap window",
     );
 
   return { ...input };
@@ -47,7 +49,14 @@ export const defineSecretOverlapRotation = (input: {
 
 export const secretOverlapCandidateVersions = (
   state: SecretOverlapRotationState,
-) => [state.currentVersion, state.previousVersion] as const;
+  at = Date.now(),
+) => {
+  const disposition = secretOverlapDisposition(state, at);
+  if (disposition === "restore-previous")
+    return [state.previousVersion] as const;
+  if (disposition === "retire-previous") return [state.currentVersion] as const;
+  return [state.currentVersion, state.previousVersion] as const;
+};
 
 export const verifySecretOverlapVersion = (
   state: SecretOverlapRotationState,
@@ -64,6 +73,7 @@ export const secretOverlapDisposition = (
 ): SecretOverlapDisposition => {
   if (!Number.isSafeInteger(at) || at < 0)
     throw new Error("Secret rotation clock must be a non-negative timestamp");
+  defineSecretOverlapRotation(state);
   if (at < state.overlapExpiresAt) return "retain-overlap";
 
   return state.verifiedAt === undefined

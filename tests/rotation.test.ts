@@ -14,7 +14,7 @@ describe("versioned secret overlap rotation", () => {
       previousVersion: 1,
     });
 
-    expect(secretOverlapCandidateVersions(state)).toEqual([2, 1]);
+    expect(secretOverlapCandidateVersions(state, 10)).toEqual([2, 1]);
     expect(verifySecretOverlapVersion(state, 1, 10)).toEqual(state);
     expect(secretOverlapDisposition(state, 19)).toBe("retain-overlap");
   });
@@ -30,6 +30,7 @@ describe("versioned secret overlap rotation", () => {
       10,
     );
 
+    expect(secretOverlapCandidateVersions(verified, 20)).toEqual([2]);
     expect(secretOverlapDisposition(verified, 20)).toBe("retire-previous");
   });
 
@@ -40,6 +41,7 @@ describe("versioned secret overlap rotation", () => {
       previousVersion: 1,
     });
 
+    expect(secretOverlapCandidateVersions(state, 20)).toEqual([1]);
     expect(secretOverlapDisposition(state, 20)).toBe("restore-previous");
   });
 });

@@ -374,7 +374,8 @@ export type InMemoryAdapterOptions = {
 const randomBase36 = (length: number): string => {
   let out = "";
   while (out.length < length) {
-    out += Math.random().toString(36).slice(2);
+    for (const byte of crypto.getRandomValues(new Uint8Array(length)))
+      if (byte < 252) out += (byte % 36).toString(36);
   }
   return out.slice(0, length);
 };
@@ -423,7 +424,7 @@ export const envAdapter = (options: EnvAdapterOptions = {}): SecretAdapter => {
   return {
     fetch: async (name) => {
       const key = `${prefix}${name}`;
-      const value = env[key];
+      const value = Object.hasOwn(env, key) ? env[key] : undefined;
       return value === undefined ? null : value;
     },
     list: async () => {
@@ -439,11 +440,23 @@ export const envAdapter = (options: EnvAdapterOptions = {}): SecretAdapter => {
 
 /**
  * Compose adapters: `fetch` falls through to the first non-null result;
- * `put` / `rotate` / `remove` go to the first adapter that implements them.
+ * `put` / `rotate` / `remove` require an unambiguous writable owner.
  */
 export const compositeAdapter = (adapters: SecretAdapter[]): SecretAdapter => {
-  const firstWith = <K extends keyof SecretAdapter>(method: K) =>
-    adapters.find((adapter) => adapter[method] !== undefined);
+  adapters = adapters.slice();
+  if (!adapters.length || adapters.some((a) => typeof a?.fetch !== "function"))
+    throw Error("Invalid composite adapters");
+  const owner = async (name: string, method: "put" | "rotate" | "remove") => {
+    const found: SecretAdapter[] = [];
+    for (const adapter of adapters)
+      if ((await adapter.fetch(name)) !== null) found.push(adapter);
+    const choices = found.length
+      ? found
+      : adapters.filter((a) => typeof a[method] === "function");
+    if (choices.length !== 1 || typeof choices[0]?.[method] !== "function")
+      throw Error("No unique writable owner for " + method);
+    return choices[0];
+  };
   return {
     fetch: async (name) => {
       for (const adapter of adapters) {
@@ -461,19 +474,19 @@ export const compositeAdapter = (adapters: SecretAdapter[]): SecretAdapter => {
       return Array.from(seen);
     },
     put: async (name, value) => {
-      const target = firstWith("put");
+      const target = await owner(name, "put");
       if (!target?.put)
         throw new Error("No adapter in the composite supports put()");
       await target.put(name, value);
     },
     remove: async (name) => {
-      const target = firstWith("remove");
+      const target = await owner(name, "remove");
       if (!target?.remove)
         throw new Error("No adapter in the composite supports remove()");
       await target.remove(name);
     },
     rotate: async (name) => {
-      const target = firstWith("rotate");
+      const target = await owner(name, "rotate");
       if (!target?.rotate)
         throw new Error("No adapter in the composite supports rotate()");
       return target.rotate(name);
@@ -567,17 +580,52 @@ const defaultIo = (): EncryptedFileIO => ({
   },
   writeFileAtomic: async (path, contents) => {
     const fs = await import("node:fs/promises");
-    const tempPath = `${path}.tmp.${process.pid}`;
-    await fs.writeFile(tempPath, contents, { mode: 0o600 });
-    await fs.rename(tempPath, path);
+    const tempPath = path + ".tmp." + crypto.randomUUID();
+    const file = await fs.open(tempPath, "wx", 0o600);
+    try {
+      try {
+        await file.writeFile(contents);
+        await file.sync();
+      } finally {
+        await file.close();
+      }
+      await fs.rename(tempPath, path);
+    } finally {
+      await fs.rm(tempPath, { force: true });
+    }
   },
 });
 
+async function replaceFile(
+  io: EncryptedFileIO,
+  path: string,
+  previous: string | undefined,
+  next: string,
+  custom: boolean,
+) {
+  const fs = await import("node:fs/promises");
+  const lock = path + ".lock";
+  if (!custom) await fs.mkdir(lock, { mode: 0o700 });
+  try {
+    if ((await io.readFile(path)) !== previous)
+      throw Error("Secret file changed. Reopen the adapter.");
+    await io.writeFileAtomic(path, next);
+  } finally {
+    if (!custom) await fs.rmdir(lock);
+  }
+}
 const deriveKeyFromPassphrase = async (
   passphrase: string,
   salt: Uint8Array,
   iterations: number,
 ): Promise<CryptoKey> => {
+  if (
+    !passphrase ||
+    !Number.isSafeInteger(iterations) ||
+    iterations < 1 ||
+    iterations > 10000000
+  )
+    throw Error("Invalid passphrase settings");
   const base = await crypto.subtle.importKey(
     "raw",
     new TextEncoder().encode(passphrase) as BufferSource,
@@ -636,7 +684,13 @@ export const encryptedFileAdapter = (
   options: EncryptedFileAdapterOptions,
 ): SecretAdapter => {
   const io = options.io ?? defaultIo();
-  const iterations = options.pbkdf2Iterations ?? DEFAULT_PBKDF2_ITERATIONS;
+  let iterations = options.pbkdf2Iterations ?? DEFAULT_PBKDF2_ITERATIONS;
+  let original: string | undefined;
+  if (
+    !options.path?.trim() ||
+    (options.key.type === "passphrase" && !options.key.passphrase)
+  )
+    throw Error("Missing encrypted file configuration");
   const rotate = options.rotate ?? (() => randomBase36(32));
 
   let cache: Map<string, string> | undefined;
@@ -670,9 +724,17 @@ export const encryptedFileAdapter = (
     return derivedKey;
   };
 
-  const load = async (): Promise<Map<string, string>> => {
-    if (cache !== undefined) return cache;
+  const load = async (refresh = false): Promise<Map<string, string>> => {
     const fileText = await io.readFile(options.path);
+    if (cache !== undefined) {
+      if (original === fileText) return cache;
+      if (!refresh || fileText === undefined)
+        throw Error("Secret file changed. Reopen the adapter.");
+      cache = undefined;
+      derivedKey = undefined;
+      salt = undefined;
+    }
+    original = fileText;
     if (fileText === undefined) {
       cache = new Map();
       return cache;
@@ -681,11 +743,7 @@ export const encryptedFileAdapter = (
     try {
       parsed = JSON.parse(fileText) as EncryptedFile;
     } catch (error) {
-      throw new Error(
-        `[secrets/encrypted-file] could not parse ${options.path}: ${
-          (error as Error).message
-        }`,
-      );
+      throw new Error(`[secrets/encrypted-file] could not parse secret file`);
     }
     if (parsed.version !== ENC_FILE_VERSION) {
       throw new Error(
@@ -698,6 +756,9 @@ export const encryptedFileAdapter = (
           `[secrets/encrypted-file] file was written with a passphrase but raw key was supplied`,
         );
       }
+      if (parsed.kdf.type !== "pbkdf2-sha256")
+        throw Error("Invalid file settings");
+      iterations = parsed.kdf.iterations;
       salt = base64ToBytes(parsed.kdf.salt);
     } else if (options.key.type === "passphrase") {
       throw new Error(
@@ -726,10 +787,9 @@ export const encryptedFileAdapter = (
     return cache;
   };
 
-  const save = async (): Promise<void> => {
-    const data = cache ?? new Map<string, string>();
+  const save = async (data: Map<string, string>): Promise<void> => {
     const key = await ensureKey();
-    const values: Record<string, EncryptedEntry> = {};
+    const values: Record<string, EncryptedEntry> = Object.create(null);
     for (const [name, value] of data) {
       const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
       const ct = await crypto.subtle.encrypt(
@@ -755,37 +815,34 @@ export const encryptedFileAdapter = (
           }
         : {}),
     };
-    await io.writeFileAtomic(options.path, JSON.stringify(file, null, 2));
+    const contents = JSON.stringify(file, null, 2);
+    await replaceFile(io, options.path, original, contents, !!options.io);
+    original = contents;
+    cache = data;
   };
 
   return {
-    fetch: async (name) => {
-      const data = await load();
-      return data.get(name) ?? null;
-    },
-    list: async () => {
-      const data = await load();
-      return Array.from(data.keys());
-    },
+    fetch: (name) => mutate(async () => (await load(true)).get(name) ?? null),
+    list: () => mutate(async () => Array.from((await load(true)).keys())),
     put: (name, value) =>
       mutate(async () => {
-        const data = await load();
+        const data = new Map(await load());
         data.set(name, value);
-        await save();
+        await save(data);
       }),
     remove: (name) =>
       mutate(async () => {
-        const data = await load();
+        const data = new Map(await load());
         data.delete(name);
-        await save();
+        await save(data);
       }),
     rotate: (name) =>
       mutate(async () => {
-        const data = await load();
+        const data = new Map(await load());
         const previous = data.get(name) ?? null;
         const next = rotate(name, previous);
         data.set(name, next);
-        await save();
+        await save(data);
         return next;
       }),
   };
@@ -846,9 +903,7 @@ export const rotateMasterKey = async (
   try {
     parsed = JSON.parse(fileText) as EncryptedFile;
   } catch (error) {
-    throw new Error(
-      `[secrets/encrypted-file] could not parse ${options.path}: ${(error as Error).message}`,
-    );
+    throw new Error(`[secrets/encrypted-file] could not parse secret file`);
   }
   if (parsed.version !== ENC_FILE_VERSION) {
     throw new Error(
@@ -909,7 +964,7 @@ export const rotateMasterKey = async (
     );
   }
 
-  const newValues: Record<string, EncryptedEntry> = {};
+  const newValues: Record<string, EncryptedEntry> = Object.create(null);
   for (const [name, value] of decrypted) {
     const iv = crypto.getRandomValues(new Uint8Array(IV_BYTES));
     const ct = await crypto.subtle.encrypt(
@@ -937,7 +992,13 @@ export const rotateMasterKey = async (
       : {}),
   };
 
-  await io.writeFileAtomic(options.path, JSON.stringify(newFile, null, 2));
+  await replaceFile(
+    io,
+    options.path,
+    fileText,
+    JSON.stringify(newFile, null, 2),
+    !!options.io,
+  );
 };
 
 // -----------------------------------------------------------------------------
@@ -955,11 +1016,62 @@ export const createSecretBroker = (
 ): SecretBroker => {
   const clock = options.clock ?? Date.now;
   const defaultTtl = options.cacheTtlMs ?? 60_000;
-  const ttlOverrides = options.cacheTtlOverrides ?? {};
+  const ttlOverrides = { ...options.cacheTtlOverrides };
   const minLen = options.redactionMinLength ?? 8;
-  const encodings = options.redactionEncodings ?? ["plain"];
+  const encodings = [...(options.redactionEncodings ?? ["plain"])];
+  if (
+    typeof options.adapter?.fetch !== "function" ||
+    ![defaultTtl, ...Object.values(ttlOverrides)].every(
+      (v) => Number.isSafeInteger(v) && v >= 0,
+    ) ||
+    !Number.isSafeInteger(minLen) ||
+    minLen < 1 ||
+    !Array.isArray(encodings) ||
+    !encodings.length ||
+    !encodings.every((e) => e === "plain" || e === "base64")
+  )
+    throw Error("Invalid secret broker configuration");
   const audit = options.audit;
+  const turns = new Map<string, Promise<void>>();
+  const pending = new Set<{ name: string; cancelled: boolean }>();
+  const cancel = (name?: string) => {
+    for (const work of pending)
+      if (name === undefined || work.name === name) work.cancelled = true;
+  };
+  function serialized<T>(
+    name: string,
+    run: (valid: () => boolean) => Promise<T>,
+  ): Promise<T> {
+    const work = { name, cancelled: false };
+    pending.add(work);
+    const start = () => {
+      if (work.cancelled || disposed)
+        throw Error("Secret operation invalidated");
+      return run(() => !work.cancelled && !disposed);
+    };
+    const prior = turns.get(name);
+    const result = prior ? prior.then(start) : start();
+    const turn = result.then(
+      () => {},
+      () => {},
+    );
+    turns.set(name, turn);
+    return result.finally(() => {
+      pending.delete(work);
+      if (turns.get(name) === turn) turns.delete(name);
+    });
+  }
   const cache = new Map<string, CacheEntry>();
+  const history = new Map<string, { entry: CacheEntry; until: number }>();
+  const forget = (name: string) => {
+    const entry = cache.get(name);
+    if (entry) {
+      history.delete(name);
+      if (history.size >= 256) history.delete(history.keys().next().value!);
+      history.set(name, { entry, until: clock() + 60000 });
+      cache.delete(name);
+    }
+  };
   const rotationListeners = new Map<string, Set<RotationListener>>();
   let disposed = false;
   let draining = false;
@@ -980,7 +1092,8 @@ export const createSecretBroker = (
     rotates: 0,
   };
 
-  const ttlFor = (name: string): number => ttlOverrides[name] ?? defaultTtl;
+  const ttlFor = (name: string): number =>
+    Object.hasOwn(ttlOverrides, name) ? ttlOverrides[name]! : defaultTtl;
 
   const fireRotation = (
     name: string,
@@ -995,11 +1108,11 @@ export const createSecretBroker = (
         const ret = listener({ at, fingerprint, name, value });
         if (ret && typeof (ret as Promise<void>).then === "function") {
           (ret as Promise<void>).catch((error) => {
-            console.error("[secrets] rotation listener rejected:", error);
+            console.error("[secrets] rotation listener rejected:");
           });
         }
       } catch (error) {
-        console.error("[secrets] rotation listener threw:", error);
+        console.error("[secrets] rotation listener threw:");
       }
     }
   };
@@ -1010,11 +1123,11 @@ export const createSecretBroker = (
       const result = audit(event);
       if (result && typeof (result as Promise<void>).then === "function") {
         (result as Promise<void>).catch((error) => {
-          console.error("[secrets] audit hook rejected:", error);
+          console.error("[secrets] audit hook rejected:");
         });
       }
     } catch (error) {
-      console.error("[secrets] audit hook threw:", error);
+      console.error("[secrets] audit hook threw:");
     }
   };
 
@@ -1024,13 +1137,14 @@ export const createSecretBroker = (
       storedAt: now,
       value,
     };
+    if (cache.get(name)?.value !== value) forget(name);
     cache.set(name, entry);
     return entry;
   };
 
-  const resolve: SecretBroker["resolve"] = async (name) => {
+  const resolveOne = async (name: string, valid: () => boolean) => {
     if (disposed) return null;
-    if (draining) throw new BrokerDrainedError();
+
     // 0.3.0: span the resolve. Attribute carries the secret NAME
     // (safe) and on cache hit also the FINGERPRINT (also safe —
     // it's sha256-derived, never the value).
@@ -1041,7 +1155,11 @@ export const createSecretBroker = (
     const now = clock();
     try {
       const cached = cache.get(name);
-      if (cached && now - cached.storedAt < ttlFor(name)) {
+      if (
+        cached &&
+        now >= cached.storedAt &&
+        now - cached.storedAt < ttlFor(name)
+      ) {
         counters.resolveHits += 1;
         span.setAttribute(ABS_ATTRS.secretFingerprint, cached.fingerprint);
         span.setAttribute("secrets.cache", "hit");
@@ -1057,9 +1175,11 @@ export const createSecretBroker = (
       counters.resolveMisses += 1;
       span.setAttribute("secrets.cache", "miss");
       const value = await options.adapter.fetch(name);
+      if (!valid() || (value !== null && typeof value !== "string"))
+        throw Error("Secret fetch invalidated");
       if (value === null) {
         fireAudit({ at: now, event: "resolve.miss", name });
-        cache.delete(name);
+        forget(name);
         span.setAttribute("secrets.found", false);
         span.setStatus({ code: 1 /* OK */ });
         return null;
@@ -1078,24 +1198,24 @@ export const createSecretBroker = (
       counters.resolveErrors += 1;
       fireAudit({
         at: now,
-        error: error instanceof Error ? error.message : String(error),
+        error: "Secret adapter failed",
         event: "resolve.error",
         name,
       });
-      span.recordException(error);
+      span.recordException(new Error("Secret adapter failed"));
       span.setStatus({
         code: 2 /* ERROR */,
-        message: error instanceof Error ? error.message : String(error),
+        message: "Secret adapter failed",
       });
-      throw error;
+      throw new Error("Secret adapter failed");
     } finally {
       span.end();
     }
   };
 
-  const rotate: SecretBroker["rotate"] = async (name) => {
+  const rotateOne = async (name: string, valid: () => boolean) => {
     if (disposed) throw new Error("Broker is disposed");
-    if (draining) throw new BrokerDrainedError();
+
     if (!options.adapter.rotate) {
       throw new Error("Adapter does not support rotate()");
     }
@@ -1107,6 +1227,8 @@ export const createSecretBroker = (
     });
     try {
       const next = await options.adapter.rotate(name);
+      if (!valid() || typeof next !== "string" || !next)
+        throw Error("Secret rotation invalidated");
       const now = clock();
       const entry = cacheEntry(name, next, now);
       counters.rotates += 1;
@@ -1121,23 +1243,35 @@ export const createSecretBroker = (
       fireRotation(name, entry.value, entry.fingerprint, now);
       return { fingerprint: entry.fingerprint, value: entry.value };
     } catch (error) {
+      forget(name);
       counters.rotateErrors += 1;
-      span.recordException(error);
+      span.recordException(new Error("Secret adapter failed"));
       span.setStatus({
         code: 2 /* ERROR */,
-        message: error instanceof Error ? error.message : String(error),
+        message: "Secret adapter failed",
       });
-      throw error;
+      throw new Error("Secret adapter failed");
     } finally {
       span.end();
     }
   };
 
+  const resolve: SecretBroker["resolve"] = (name) =>
+    disposed
+      ? Promise.resolve(null)
+      : draining
+        ? Promise.reject(new BrokerDrainedError())
+        : serialized(name, (valid) => resolveOne(name, valid));
+  const rotate: SecretBroker["rotate"] = (name) =>
+    draining
+      ? Promise.reject(new BrokerDrainedError())
+      : serialized(name, (valid) => rotateOne(name, valid));
   const invalidate: SecretBroker["invalidate"] = (name) => {
+    cancel(name);
     if (name === undefined) {
-      cache.clear();
+      for (const key of cache.keys()) forget(key);
     } else {
-      cache.delete(name);
+      forget(name);
     }
     counters.invalidations += 1;
     fireAudit({ at: clock(), event: "invalidate", name: name ?? null });
@@ -1148,20 +1282,27 @@ export const createSecretBroker = (
   // secret blanks BEFORE one of its substrings would.
   const redactionPairs = (): Array<[string, string]> => {
     const pairs: Array<[string, string]> = [];
-    for (const [name, entry] of cache) {
+    const now = clock();
+    const entries = Array.from(cache.entries());
+    for (const [name, old] of history)
+      if (now >= old.until) history.delete(name);
+      else entries.push([name, old.entry]);
+    for (const [name, entry] of entries) {
       if (entry.value.length < minLen) continue;
       for (const enc of encodings) {
         if (enc === "plain") {
           pairs.push([entry.value, `[REDACTED:${name}]`]);
         } else if (enc === "base64") {
           try {
-            const encoded = btoa(entry.value);
+            const encoded = bytesToBase64(
+              new TextEncoder().encode(entry.value),
+            );
             // Skip if encoding produces a too-short token to be safe.
             if (encoded.length >= minLen) {
               pairs.push([encoded, `[REDACTED:${name}:b64]`]);
             }
           } catch {
-            // btoa rejects non-Latin-1; skip silently.
+            // Skip unavailable encodings.
           }
         }
       }
@@ -1172,7 +1313,7 @@ export const createSecretBroker = (
 
   const redact: SecretBroker["redact"] = (text) => {
     counters.redactCalls += 1;
-    if (text.length === 0 || cache.size === 0) return text;
+    if (text.length === 0 || cache.size + history.size === 0) return text;
     let out = text;
     for (const [needle, replacement] of redactionPairs()) {
       if (!out.includes(needle)) continue;
@@ -1238,8 +1379,10 @@ export const createSecretBroker = (
 
   return {
     dispose: () => {
+      cancel();
       disposed = true;
       cache.clear();
+      history.clear();
       rotationListeners.clear();
     },
     drain: () => {

@@ -5,6 +5,37 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Migrate to the v2 store, assign tenant paths, project results and supply a stable request key. See the 0.11 migration guide.",
+						"manual": true
+					},
+					"summary": "Scope credentials by tenant and organization and require reviewed delivery, safe projection and verified rotation.",
+					"symbols": [
+						"CredentialGrant",
+						"CredentialGrantStore",
+						"CredentialOperationContext",
+						"CredentialOperationEvent",
+						"CredentialOperationInput",
+						"CredentialProvider",
+						"createCredentialOperationBroker",
+						"createMemoryCredentialGrantStore",
+						"createPostgresCredentialGrantStore",
+						"createSecretBroker",
+						"compositeAdapter",
+						"verifySecretOverlapVersion",
+						"secretOverlapCandidateVersions",
+						"encryptedFileAdapter",
+						"manifest"
+					]
+				}
+			],
+			"date": "2026-12-20",
+			"version": "0.11.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Depends on @absolutejs/telemetry 0.4.0, so an app installs one copy"
 				},

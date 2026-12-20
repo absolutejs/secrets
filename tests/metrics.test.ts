@@ -56,7 +56,7 @@ describe("broker.metrics() — 0.2.0", () => {
 
   test("resolveErrors bumps when the adapter throws", async () => {
     const broker = createSecretBroker({ adapter: failingAdapter() });
-    await expect(broker.resolve("any")).rejects.toThrow(/adapter boom/);
+    await expect(broker.resolve("any")).rejects.toThrow("Secret adapter failed");
     const m = broker.metrics();
     expect(m.resolves).toBe(1);
     expect(m.resolveMisses).toBe(1);
@@ -80,7 +80,7 @@ describe("broker.metrics() — 0.2.0", () => {
         },
       },
     });
-    await expect(broken.rotate("K")).rejects.toThrow(/rotate boom/);
+    await expect(broken.rotate("K")).rejects.toThrow("Secret adapter failed");
     expect(broken.metrics().rotates).toBe(0);
     expect(broken.metrics().rotateErrors).toBe(1);
   });

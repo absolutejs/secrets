@@ -21,7 +21,7 @@ const tool = toolFactory<SecretBroker>();
  * counters only. */
 const settings = Type.Object({
   cacheTtlMs: Type.Optional(
-    Type.Number({
+    Type.Integer({
       description:
         "How long a fetched secret is reused before asking the store again, in milliseconds. Default is 1 minute.",
       minimum: 0,
@@ -30,7 +30,7 @@ const settings = Type.Object({
     }),
   ),
   cacheTtlOverrides: Type.Optional(
-    Type.Record(Type.String(), Type.Number({ minimum: 0 }), {
+    Type.Record(Type.String(), Type.Integer({ minimum: 0 }), {
       description:
         "Per-secret cache lifetimes (milliseconds) that override the default. Use a short lifetime for high-impact keys like admin tokens.",
       title: "Per-secret cache lifetimes",
@@ -41,6 +41,7 @@ const settings = Type.Object({
     Type.Array(Type.Union([Type.Literal("plain"), Type.Literal("base64")]), {
       description:
         "Which forms of a secret get scrubbed from logs. Add 'base64' to also catch secrets hidden inside tokens and cookies.",
+      minItems: 1,
       title: "Scrubbed encodings",
       "x-group": "redaction",
     }),
@@ -62,7 +63,7 @@ export const manifest = defineManifest<SecretBrokerOptions, SecretBroker>()({
     accent: "#0d9488",
     category: "infrastructure",
     description:
-      "One `createSecretBroker()` for resolving, caching, rotating, and log-scrubbing credentials. Pluggable adapters (env vars, encrypted file, in-memory, composite), sha256 fingerprints safe for logs, an audit hook on every lookup, and `redact()` / `redactStream()` that strip known secrets out of anything headed for a log sink.",
+      "Use createSecretBroker for scoped secrets and @absolutejs/secrets/agent for tenant and organization grants, projected provider results and reviewed delivery retries. Pluggable adapters (env vars, encrypted file, in-memory, composite), sha256 fingerprints safe for logs, an audit hook on every lookup, and `redact()` / `redactStream()` that strip known secrets out of anything headed for a log sink.",
     docsUrl: "https://github.com/absolutejs/secrets",
     name: "@absolutejs/secrets",
     tagline: "Keep API keys and passwords out of your code and logs.",
@@ -176,7 +177,7 @@ export const manifest = defineManifest<SecretBrokerOptions, SecretBroker>()({
         requiredScopes: ["secrets:redact"],
       },
       description:
-        "Preview redaction: returns the given text with every known (cached) secret replaced by [REDACTED:name]. Useful to check a log line or error message is safe to share. Only secrets the broker has already resolved are scrubbed.",
+        "Preview redaction: returns the given text with every known (cached) secret replaced by [REDACTED:name]. Useful to check a log line or error message is safe to share. Scrubs eligible resolved values and a bounded set of recent previous values.",
       handler: ({ text }, broker) => broker.redact(text),
       input: Type.Object({ text: Type.String() }),
     }),

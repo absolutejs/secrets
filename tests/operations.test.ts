@@ -12,6 +12,7 @@ import {
 import { createSecretBroker, inMemoryAdapter } from "../src/broker";
 
 const actor = {
+  organizationId: "org",
   agentId: "agent_1",
   scopes: ["mail:send"],
   userId: "user_1",
@@ -21,10 +22,15 @@ const setup = async ({
   agency,
 }: { agency?: ReturnType<typeof createAgency> } = {}) => {
   const adapter = inMemoryAdapter();
-  await adapter.put?.("mail-token", "never-enter-model-context");
+  await adapter.put?.(
+    "tenants/tenant/organizations/org/mail-token",
+    "never-enter-model-context",
+  );
   const secrets = createSecretBroker({ adapter });
   const store = createMemoryCredentialGrantStore();
   const grant: CredentialGrant = {
+    tenantId: "tenant",
+    organizationId: "org",
     agentId: actor.agentId,
     allowedOrigins: ["https://api.mail.test"],
     createdAt: 1,
@@ -44,6 +50,7 @@ const setup = async ({
     now: () => 100,
     providers: [
       {
+        project: (r) => r,
         operations: {
           send: ({ credential, destination }) => {
             seen.push(credential, destination.origin);
@@ -66,6 +73,8 @@ describe("credential operation broker", () => {
     const result = await broker.request({
       actor,
       destination: "https://api.mail.test/v1/messages",
+      tenantId: "tenant",
+      idempotencyKey: "first",
       grantId: "grant_1",
       input: { subject: "hello" },
       operation: "send",
@@ -80,6 +89,8 @@ describe("credential operation broker", () => {
       broker.request({
         actor,
         destination: "https://api.mail.test/v1/messages",
+        tenantId: "tenant",
+        idempotencyKey: "next",
         grantId: "grant_1",
         operation: "send",
       }),
@@ -92,6 +103,8 @@ describe("credential operation broker", () => {
       broker.request({
         actor: { ...actor, agentId: "agent_2" },
         destination: "https://api.mail.test",
+        tenantId: "tenant",
+        idempotencyKey: "next",
         grantId: "grant_1",
         operation: "send",
       }),
@@ -100,6 +113,8 @@ describe("credential operation broker", () => {
       broker.request({
         actor,
         destination: "https://api.mail.test",
+        tenantId: "tenant",
+        idempotencyKey: "first",
         grantId: "grant_1",
         operation: "delete-account",
       }),
@@ -108,6 +123,8 @@ describe("credential operation broker", () => {
       broker.request({
         actor,
         destination: "https://api.mail.test.evil.example",
+        tenantId: "tenant",
+        idempotencyKey: "next",
         grantId: "grant_1",
         operation: "send",
       }),
@@ -124,6 +141,8 @@ describe("credential operation broker", () => {
     const result = await broker.request({
       actor,
       destination: "https://api.mail.test",
+      tenantId: "tenant",
+      idempotencyKey: "first",
       grantId: "grant_1",
       operation: "send",
     });
@@ -157,6 +176,8 @@ describe("credential operation broker", () => {
     const pending = await broker.request({
       actor,
       destination: "https://api.mail.test",
+      tenantId: "tenant",
+      idempotencyKey: "first",
       grantId: "grant_1",
       operation: "send",
     });
@@ -168,7 +189,10 @@ describe("credential operation broker", () => {
       approvedBy: "user_1",
       approvedUntil: 1_000,
     });
-    const result = await broker.resume(pending.actionId);
+    const result = await broker.resume(pending.actionId, {
+      actor,
+      tenantId: "tenant",
+    });
     expect(result.kind).toBe("completed");
   });
 });

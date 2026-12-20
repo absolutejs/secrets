@@ -21,16 +21,13 @@ queue push).
 
 Agents should not call `resolve()` and should never receive a bearer token.
 `createCredentialOperationBroker()` instead gives them bounded capabilities:
-an exact agent and user, provider, operation scopes, URL origins, expiry, and
-maximum use count. The host resolves the secret only after the grant is
-atomically consumed, then passes it directly to an allowlisted provider
-operation. Results and audit events contain digests and identifiers, never the
-credential.
+an exact tenant, organization, agent and user, provider, operation scopes, URL origins, expiry, and
+maximum use count. The host reserves a use before provider delivery and checks the live grant again. Only projected results are returned.
 
-Agency is a required host peer (`>=0.7.1 <0.8.0`) and is externalized from the
+Agency is a required host peer (`>=0.8.0 <0.9.0`) and is externalized from the
 Secrets build. The credential broker therefore uses the host's one approval
 ledger instead of embedding a second enforcement runtime. This package tests
-against exactly `0.7.1`; a new Agency minor requires an explicit compatibility
+against exactly `0.8.0` with its Drizzle peer; a new Agency minor requires an explicit compatibility
 release.
 
 ```ts
@@ -41,6 +38,8 @@ import {
 
 const grants = createMemoryCredentialGrantStore();
 await grants.put({
+  tenantId: "tenant_1",
+  organizationId: "org_1",
   agentId: "research-agent",
   allowedOrigins: ["https://api.example.com"],
   createdAt: Date.now(),
@@ -59,14 +58,28 @@ const operations = createCredentialOperationBroker({
   providers: [
     {
       provider: "example",
+      project: (result) => ({ ok: result === true }),
       operations: {
-        "create-report": ({ credential, destination, input, signal }) =>
+        "create-report": ({
+          credential,
+          destination,
+          input,
+          signal,
+          idempotencyKey,
+        }) =>
           fetch(new URL("/reports", destination), {
             body: JSON.stringify(input),
-            headers: { authorization: `Bearer ${credential}` },
+            redirect: "error",
+            headers: {
+              "Idempotency-Key": idempotencyKey,
+              authorization: `Bearer ${credential}`,
+            },
             method: "POST",
             signal,
-          }).then((response) => response.json()),
+          }).then((response) => {
+            if (!response.ok) throw Error("Delivery failed");
+            return true;
+          }),
       },
     },
   ],
@@ -78,7 +91,7 @@ const operations = createCredentialOperationBroker({
 Use a durable `CredentialGrantStore` in production. Passing an `agency` adds
 policy, approval, single-use execution lease, and receipt enforcement.
 Requestable denials can be resumed after approval with
-`operations.resume(actionId)`.
+`operations.resume(actionId, {actor,tenantId})`.
 
 ```ts
 import {
@@ -129,18 +142,100 @@ notifyDependents(next.fingerprint); // tell consumers a new key is in cache
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
 | `inMemoryAdapter({ initial?, rotate? })` | Tests, dev, and starter templates. Supports every operation. Default rotate = random base36.                              |
 | `envAdapter({ prefix?, env? })`          | Reads `process.env` (or any injected `env` map). Prefix-scoped to avoid leaking unrelated env vars via `list`. Read-only. |
-| `compositeAdapter([...])`                | Fan-out / fallback. `fetch` falls through; writes go to the first writeable adapter.                                      |
+| `compositeAdapter([...])`                | Fan-out / fallback. `fetch` falls through; writes require an unambiguous owner.                                           |
 
 AWS Secrets Manager / HashiCorp Vault / Doppler / Infisical / GCP Secret
 Manager / Azure Key Vault adapters ship later as siblings — they're the
 ones with real auth surface, so they don't belong in v0.0.1.
 
+## Migrating to 0.11
+
+Stop old writers first. Apply `credentialGrantsPostgresSchemaSql()` to create
+the separate v2 tables. Old rows remain inactive. Review each active grant,
+assign tenant and organization from authenticated records and copy the
+credential into the exact path returned by `credentialSecretPath(grant)`.
+For example, tenant `team`, organization `org` and secretName `mail` map to
+`tenants/team/organizations/org/mail`. Never fall back to unqualified names.
+Give each reviewed grant a fresh ID, preserve used counts and original
+expiry, and obtain new approvals for outstanding requests. Keep revoked,
+expired and ambiguous grants disabled. A grant ID cannot be overwritten
+or recycled. Only the host should have access to the store or raw broker.
+
+```ts
+const result = await operations.request({
+  actor, // authenticated agentId, userId, organizationId and scopes
+  tenantId: "tenant_1",
+  grantId: "grant_123",
+  destination: "https://api.example.com/reports",
+  operation: "create-report",
+  idempotencyKey: stableRequestId,
+  input: { reportId },
+});
+```
+
+Pass plain JSON. The provider must enforce endpoint paths, refuse unapproved
+redirects, send the supplied stable provider key and project a minimal JSON
+response. The broker rejects direct credential echoes in nested keys and
+values, including Base64, Base64URL and URI-encoded forms. These checks are a
+backstop. Only run trusted provider code. Keep credentials out of input,
+identifiers, approval notes and event metadata. Approval resume now takes
+`operations.resume(actionId, {actor, tenantId})`.
+
+### Delivery review
+
+Use `store.inspect(grantId)` to find the attempt. A started or uncertain
+attempt blocks further deliveries on the grant. This includes a crash before
+the completion write. Ensure the old worker has stopped and reconcile the
+provider by its original key before making an operator decision. A store
+inspection includes request keys and digests, never the provider response.
+A repeated completed request is rejected. Retain the projected response in
+the host if it is needed again.
+
+```ts
+await store.review({
+  grantId,
+  attempt,
+  operator,
+  reason,
+  at: Date.now(),
+  decision: "retry", // or "confirm" if already delivered
+});
+```
+
+Restrict review and `store.revoke(grantId)` to authorized host operators.
+Only retry when the provider confirms the operation did not take effect.
+Resubmit the identical request with the same key. The reserved use and
+provider key carry forward. Agency evaluates a fresh action for a reviewed
+retry. Revocation blocks new work and preserves delivery history. It cannot
+cancel an external operation already sent. Keep grants small and short lived.
+The PostgreSQL store updates a versioned journal per grant. Custom stores
+must implement atomic reservation, fenced completion, durable revocation,
+immutable approvals and review. The memory store is for tests.
+
+### Adapters and rotation
+
+Composite reads retain precedence. Writes require a unique writable owner.
+For missing names supply one writer. Broker exceptions and telemetry report
+generic adapter failures. Invalidation fences pending work. Redaction retains
+one prior value per name for up to 60 seconds across 256 names. Keep the
+minimum length and configured encodings in mind when logging. Dispose the
+broker at shutdown. After rotation invalidate other broker instances.
+
+The built-in file writer uses a sibling lock directory, a private temporary
+file and atomic rename. Ensure the parent is private and writable. Reads
+refresh changed files. Stale writes fail. Re-read before applying an update.
+Verify no writer remains before removing a stale .lock directory. Custom
+I/O must serialize concurrent writers externally. Use rotateMasterKey to
+change passphrase settings, then reopen adapters. Overlap proof must arrive
+strictly before expiry. Supply the trusted clock to candidate selection
+when testing. Run `absolute-doctor --secrets --production` with Doctor 0.46.
+
 ### Versioned overlap rotation
 
 `defineSecretOverlapRotation`, `secretOverlapCandidateVersions`,
 `verifySecretOverlapVersion`, and `secretOverlapDisposition` provide the pure
-host-side state machine for zero-downtime credential changes. The current
-version is always tried first, proof from the retained version cannot verify
+host-side state machine for zero-downtime credential changes. During overlap the current
+version is tried first, proof from the retained version cannot verify
 the replacement, a proven replacement retires the old version at the deadline,
 and an unproven replacement restores the known-good version. Storage adapters
 retain and remove the encrypted material; these helpers keep that policy

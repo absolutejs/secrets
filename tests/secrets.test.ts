@@ -233,7 +233,7 @@ describe("createSecretBroker", () => {
         events.push(event);
       },
     });
-    await expect(broker.resolve("K")).rejects.toThrow("vault unreachable");
+    await expect(broker.resolve("K")).rejects.toThrow("Secret adapter failed");
     expect(events).toHaveLength(1);
     expect(events[0]!.event).toBe("resolve.error");
   });

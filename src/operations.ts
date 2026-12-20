@@ -7,6 +7,8 @@ import {
 import type { SecretBroker } from "./broker";
 
 export type CredentialGrant = {
+  organizationId: string;
+  tenantId: string;
   agentId: string;
   allowedOrigins: ReadonlyArray<string>;
   createdAt: number;
@@ -21,15 +23,17 @@ export type CredentialGrant = {
 };
 
 export type CredentialOperationInput = {
-  actor: AgentActor;
+  tenantId: string;
+  actor: AgentActor & { organizationId: string };
   destination: string;
   grantId: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
   input?: unknown;
   operation: string;
 };
 
 export type CredentialOperationContext = {
+  idempotencyKey: string;
   credential: string;
   destination: URL;
   input: unknown;
@@ -37,6 +41,7 @@ export type CredentialOperationContext = {
 };
 
 export type CredentialProvider = {
+  project: (result: unknown, operation: string) => unknown;
   operations: Record<
     string,
     (context: CredentialOperationContext) => Promise<unknown> | unknown
@@ -50,10 +55,16 @@ export type PendingCredentialOperation = {
 };
 
 export type CredentialGrantStore = {
-  consume: (
-    grantId: string,
+  inspect: (grantId: string) => Promise<Delivery[]>;
+  begin: (
+    request: CredentialOperationInput,
     now: number,
-  ) => Promise<CredentialGrant | undefined>;
+    expectedAttempt?: string,
+  ) => Promise<Delivery>;
+  finish: (grantId: string, attempt: string, digest?: string) => Promise<void>;
+  review: (
+    input: Delivery["reviews"][number] & { grantId: string },
+  ) => Promise<void>;
   get: (grantId: string) => Promise<CredentialGrant | undefined>;
   getPending: (
     actionId: string,
@@ -79,7 +90,7 @@ export type CredentialOperationEvent =
       operation: string;
       provider: string;
       resultDigest?: string;
-      status: "failed" | "succeeded";
+      status: "uncertain" | "succeeded";
       type: "credential.operation.completed";
     };
 
@@ -105,82 +116,68 @@ export type CredentialOperationBrokerOptions = {
   store: CredentialGrantStore;
 };
 
-const normalizeOrigin = (destination: string) => new URL(destination).origin;
+import {
+  authorize,
+  check,
+  credentialSecretPath,
+  id,
+  type Delivery,
+} from "./grantStore";
+export {
+  createMemoryCredentialGrantStore,
+  credentialSecretPath,
+  type Delivery,
+} from "./grantStore";
 
-const validateGrant = (
-  grant: CredentialGrant,
-  input: CredentialOperationInput,
-  now: number,
-) => {
-  if (
-    grant.agentId !== input.actor.agentId ||
-    grant.userId !== input.actor.userId
-  )
-    throw new Error("Credential grant actor mismatch");
-  if (grant.expiresAt <= now) throw new Error("Credential grant has expired");
-  if (!grant.scopes.includes(input.operation))
-    throw new Error("Credential operation is outside grant scope");
-  const origin = normalizeOrigin(input.destination);
-  if (!grant.allowedOrigins.map(normalizeOrigin).includes(origin))
-    throw new Error("Credential destination is outside grant scope");
-  if (grant.used >= grant.maximumUses)
-    throw new Error("Credential grant has been exhausted");
-
-  return origin;
-};
-
-export const createMemoryCredentialGrantStore = (): CredentialGrantStore => {
-  const grants = new Map<string, CredentialGrant>();
-  const pending = new Map<string, PendingCredentialOperation>();
-  let lock = Promise.resolve();
-
-  const exclusive = async <Result>(run: () => Result | Promise<Result>) => {
-    const previous = lock;
-    let release = () => {};
-    lock = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    try {
-      return await run();
-    } finally {
-      release();
-    }
+function snapshot<T>(value: T): T {
+  try {
+    const copy: unknown = structuredClone(value);
+    const walk = (v: unknown): void => {
+      if (
+        v === null ||
+        typeof v === "string" ||
+        typeof v === "boolean" ||
+        (typeof v === "number" && Number.isFinite(v))
+      )
+        return;
+      if (
+        !v ||
+        typeof v !== "object" ||
+        (!Array.isArray(v) && Object.getPrototypeOf(v) !== Object.prototype)
+      )
+        throw Error();
+      for (const item of Object.values(v)) walk(item);
+    };
+    walk(copy);
+    return JSON.parse(JSON.stringify(copy));
+  } catch {
+    throw Error("Credential data must be plain JSON");
+  }
+}
+function projected(raw: unknown, credential: string) {
+  const result = snapshot(raw);
+  const encoded = Buffer.from(credential).toString("base64");
+  const denied = [
+    credential,
+    encoded,
+    Buffer.from(credential).toString("base64url"),
+    encodeURIComponent(credential),
+  ];
+  const inspect = (value: unknown): void => {
+    if (value !== null && typeof value === "object") {
+      for (const [key, item] of Object.entries(value)) {
+        inspect(key);
+        inspect(item);
+      }
+    } else
+      check(
+        !denied.some((v) => String(value).includes(v)),
+        "Unsafe credential projection",
+      );
   };
-
-  return {
-    consume: (grantId, now) =>
-      exclusive(() => {
-        const grant = grants.get(grantId);
-        if (
-          grant === undefined ||
-          grant.expiresAt <= now ||
-          grant.used >= grant.maximumUses
-        )
-          return undefined;
-        const consumed = { ...grant, used: grant.used + 1 };
-        grants.set(grantId, consumed);
-        return { ...consumed };
-      }),
-    get: async (grantId) => {
-      const grant = grants.get(grantId);
-      return grant === undefined ? undefined : { ...grant };
-    },
-    getPending: async (actionId) => pending.get(actionId),
-    put: async (grant) => {
-      if (grant.maximumUses < 1)
-        throw new Error("maximumUses must be positive");
-      if (grant.used < 0 || grant.used > grant.maximumUses)
-        throw new Error("Invalid credential grant usage");
-      grants.set(grant.grantId, { ...grant });
-    },
-    putPending: async (operation) => {
-      pending.set(operation.actionId, operation);
-    },
-    revoke: async (grantId) => grants.delete(grantId),
-  };
-};
-
+  inspect(result);
+  return result;
+}
 export const createCredentialOperationBroker = ({
   agency,
   emit,
@@ -189,117 +186,197 @@ export const createCredentialOperationBroker = ({
   secrets,
   store,
 }: CredentialOperationBrokerOptions) => {
-  const providerMap = new Map(
-    providers.map((provider) => [provider.provider, provider]),
-  );
-
-  const perform = async (
-    input: CredentialOperationInput,
-    actionId?: string,
-    signal?: AbortSignal,
-  ): Promise<CredentialOperationResult> => {
-    const preview = await store.get(input.grantId);
-    if (preview === undefined) throw new Error("Unknown credential grant");
-    const origin = validateGrant(preview, input, now());
-    const provider = providerMap.get(preview.provider);
-    const operation = provider?.operations[input.operation];
-    if (provider === undefined || operation === undefined)
-      throw new Error("Credential provider operation is not registered");
-    await emit?.({
-      actionId,
-      destinationOrigin: origin,
-      grantId: preview.grantId,
-      operation: input.operation,
-      provider: preview.provider,
-      type: "credential.operation.requested",
-    });
-    const consumed = await store.consume(input.grantId, now());
-    if (consumed === undefined)
-      throw new Error("Credential grant has been exhausted");
-    validateGrant({ ...consumed, used: consumed.used - 1 }, input, now());
-    const secret = await secrets.resolve(consumed.secretName);
-    if (secret === null) throw new Error("Credential is not configured");
-    try {
-      const result = await operation({
-        credential: secret.value,
-        destination: new URL(input.destination),
-        input: input.input,
-        signal,
-      });
-      const resultDigest = await digest(result);
-      await emit?.({
-        actionId,
-        destinationOrigin: origin,
-        grantId: consumed.grantId,
-        operation: input.operation,
-        provider: consumed.provider,
-        resultDigest,
-        status: "succeeded",
-        type: "credential.operation.completed",
-      });
-      return { actionId, kind: "completed", result, resultDigest };
-    } catch (error) {
-      await emit?.({
-        actionId,
-        destinationOrigin: origin,
-        grantId: consumed.grantId,
-        operation: input.operation,
-        provider: consumed.provider,
-        status: "failed",
-        type: "credential.operation.completed",
-      });
-      throw error;
-    }
-  };
-
+  const registry = new Map<string, CredentialProvider>();
+  for (const p of providers) {
+    check(
+      id(p.provider) &&
+        !registry.has(p.provider) &&
+        typeof p.project === "function" &&
+        Object.entries(p.operations).every(
+          ([k, v]) => id(k) && typeof v === "function",
+        ),
+      "Invalid credential provider",
+    );
+    registry.set(p.provider, { ...p, operations: { ...p.operations } });
+  }
   const request = async (
-    input: CredentialOperationInput,
+    raw: CredentialOperationInput,
     signal?: AbortSignal,
+    expectedAction?: string,
   ): Promise<CredentialOperationResult> => {
-    const grant = await store.get(input.grantId);
-    if (grant === undefined) throw new Error("Unknown credential grant");
-    const origin = validateGrant(grant, input, now());
-    if (agency === undefined) return perform(input, undefined, signal);
+    const q = snapshot(raw);
+    check(
+      id(q.idempotencyKey) &&
+        id(q.grantId) &&
+        id(q.operation) &&
+        q.actor &&
+        Array.isArray(q.actor.scopes),
+      "Invalid credential request or idempotency key",
+    );
+    const grant = await store.get(q.grantId);
+    check(grant, "Unknown credential grant");
+    const origin = authorize(grant, q, now());
+    const p = registry.get(grant.provider);
+    check(
+      p && Object.hasOwn(p.operations, q.operation),
+      "Credential provider operation is not registered",
+    );
+    const operation = p.operations[q.operation]!;
+    const prior = (await store.inspect(q.grantId)).find(
+      (d) => d.key === q.idempotencyKey,
+    );
+    if (prior) {
+      check(prior.binding === (await digest(q)), "Conflicting idempotency key");
+      check(
+        prior.status === "retry",
+        prior.status === "completed" || prior.status === "confirmed"
+          ? "Delivery already completed"
+          : "Delivery requires review",
+      );
+    } else check(grant.used < grant.maximumUses, "Credential grant exhausted");
+    const providerKey = await digest([
+      q.tenantId,
+      q.actor.organizationId,
+      q.actor.userId,
+      q.actor.agentId,
+      q.grantId,
+      q.idempotencyKey,
+    ]);
+    const perform = async (
+      actionId?: string,
+    ): Promise<CredentialOperationResult> => {
+      const event = {
+        actionId,
+        destinationOrigin: origin,
+        grantId: q.grantId,
+        operation: q.operation,
+        provider: grant.provider,
+      };
+      if (signal?.aborted) throw Error("Credential operation aborted");
+      try {
+        await emit?.({ ...event, type: "credential.operation.requested" });
+      } catch {
+        throw Error("Credential audit unavailable");
+      }
+      const secret = await secrets
+        .resolve(credentialSecretPath(grant))
+        .catch(() => undefined);
+      check(
+        typeof secret?.value === "string" && secret.value,
+        "Credential is not configured",
+      );
+      check(!signal?.aborted, "Credential operation aborted");
+      const claim = await store.begin(q, now(), prior?.attempt);
+      let committed = false;
+      try {
+        const [live, deliveries] = await Promise.all([
+          store.get(q.grantId),
+          store.inspect(q.grantId),
+        ]);
+        check(
+          deliveries.some(
+            (d) => d.attempt === claim.attempt && d.status === "started",
+          ),
+          "Stale credential claim",
+        );
+        check(live && !signal?.aborted, "Inactive grant");
+        authorize(live, q, now());
+        const rawResult = await operation({
+          credential: secret.value,
+          destination: new URL(q.destination),
+          input: q.input,
+          signal,
+          idempotencyKey: providerKey,
+        });
+        const result = projected(
+          await p.project(rawResult, q.operation),
+          secret.value,
+        );
+        const resultDigest = await digest(result);
+        await store.finish(q.grantId, claim.attempt, resultDigest);
+        committed = true;
+        try {
+          await emit?.({
+            ...event,
+            type: "credential.operation.completed",
+            resultDigest,
+            status: "succeeded",
+          });
+        } catch {
+          throw Error("Credential audit unavailable");
+        }
+        return { actionId, kind: "completed", result, resultDigest };
+      } catch {
+        if (committed)
+          throw Error("Credential delivery completed but audit is unavailable");
+        await store.finish(q.grantId, claim.attempt).catch(() => {});
+        try {
+          await emit?.({
+            ...event,
+            type: "credential.operation.completed",
+            status: "uncertain",
+          });
+        } catch {}
+        throw Error(
+          "Credential delivery unconfirmed. Check the delivery record before retrying.",
+        );
+      }
+    };
+    if (!agency) return perform();
     const { action, decision } = await agency.request({
-      action: `credential.${grant.provider}.${input.operation}`,
-      actor: input.actor,
-      context: { destinationOrigin: origin, grantId: grant.grantId },
+      action: "credential." + grant.provider + "." + q.operation,
+      actor: structuredClone(q.actor),
+      context: {
+        tenantId: q.tenantId,
+        destinationOrigin: origin,
+        grantId: q.grantId,
+      },
       effects: ["external-network"],
       expiresAt: grant.expiresAt,
-      idempotencyKey: input.idempotencyKey,
-      input: { destination: input.destination, input: input.input },
-      resource: { id: grant.grantId, type: "credential-grant" },
+      idempotencyKey: await digest([providerKey, prior?.attempt]),
+      input: { destination: q.destination, input: structuredClone(q.input) },
+      resource: { id: q.grantId, type: "credential-grant" },
     });
+    check(
+      expectedAction === undefined || expectedAction === action.actionId,
+      "Credential approval mismatch",
+    );
     if (decision.kind !== "allow") {
-      await store.putPending({ actionId: action.actionId, input });
+      check(decision.requestable, "Credential operation denied");
+      await store.putPending({ actionId: action.actionId, input: q });
       return { actionId: action.actionId, decision, kind: "pending" };
     }
     const lease = await agency.issueLease(action.actionId);
     const execution = await agency.execute({
-      executor: `credential-provider:${grant.provider}`,
+      executor: "credential-provider:" + grant.provider,
       leaseId: lease.leaseId,
-      run: () => perform(input, action.actionId, signal),
+      run: () => perform(action.actionId),
     });
     return execution.result;
   };
-
-  const resume = async (actionId: string, signal?: AbortSignal) => {
-    if (agency === undefined) throw new Error("Agency is not configured");
+  const resume = async (
+    actionId: string,
+    scope: Pick<CredentialOperationInput, "actor" | "tenantId">,
+    signal?: AbortSignal,
+  ) => {
+    check(agency, "Agency is not configured");
+    const actor = snapshot(scope);
     const pending = await store.getPending(actionId);
-    if (pending === undefined)
-      throw new Error("Unknown pending credential operation");
-    const lease = await agency.issueLease(actionId);
-    const execution = await agency.execute({
-      executor: "credential-provider",
-      leaseId: lease.leaseId,
-      run: () => perform(pending.input, actionId, signal),
-    });
-    return execution.result;
+    check(
+      pending &&
+        pending.actionId === actionId &&
+        actor.tenantId === pending.input.tenantId &&
+        (await digest(actor.actor)) === (await digest(pending.input.actor)),
+      "Unknown pending credential operation",
+    );
+    return request(pending.input, signal, actionId);
   };
-
-  return { request, resume, revoke: store.revoke };
+  return {
+    request: (input: CredentialOperationInput, signal?: AbortSignal) =>
+      request(input, signal),
+    resume,
+  };
 };
-
 export type CredentialOperationBroker = ReturnType<
   typeof createCredentialOperationBroker
 >;
