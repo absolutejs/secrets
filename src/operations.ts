@@ -5,6 +5,7 @@ import {
   digest,
 } from "@absolutejs/agency";
 import type { SecretBroker } from "./broker";
+import { recordSecretsProblem, watchSecrets } from "./healthLog";
 
 export type CredentialGrant = {
   organizationId: string;
@@ -186,6 +187,9 @@ export const createCredentialOperationBroker = ({
   secrets,
   store,
 }: CredentialOperationBrokerOptions) => {
+  const tell = async (event: CredentialOperationEvent) => {
+    if (emit) await watchSecrets("events", "emit", () => emit(event));
+  };
   const registry = new Map<string, CredentialProvider>();
   for (const p of providers) {
     check(
@@ -254,13 +258,16 @@ export const createCredentialOperationBroker = ({
       };
       if (signal?.aborted) throw Error("Credential operation aborted");
       try {
-        await emit?.({ ...event, type: "credential.operation.requested" });
+        await tell({ ...event, type: "credential.operation.requested" });
       } catch {
         throw Error("Credential audit unavailable");
       }
       const secret = await secrets
         .resolve(credentialSecretPath(grant))
         .catch(() => undefined);
+      // One that can't be looked up is the lookup's failure.
+      if (secret === null || secret?.value === "")
+        recordSecretsProblem("operations", grant.provider, "missing");
       check(
         typeof secret?.value === "string" && secret.value,
         "Credential is not configured",
@@ -281,22 +288,30 @@ export const createCredentialOperationBroker = ({
         );
         check(live && !signal?.aborted, "Inactive grant");
         authorize(live, q, now());
-        const rawResult = await operation({
-          credential: secret.value,
-          destination: new URL(q.destination),
-          input: q.input,
-          signal,
-          idempotencyKey: providerKey,
-        });
-        const result = projected(
-          await p.project(rawResult, q.operation),
-          secret.value,
+        const result = await watchSecrets(
+          "operations",
+          grant.provider,
+          async () =>
+            projected(
+              await p.project(
+                await operation({
+                  credential: secret.value,
+                  destination: new URL(q.destination),
+                  input: q.input,
+                  signal,
+                  idempotencyKey: providerKey,
+                }),
+                q.operation,
+              ),
+              secret.value,
+            ),
+          () => signal?.aborted === true,
         );
         const resultDigest = await digest(result);
         await store.finish(q.grantId, claim.attempt, resultDigest);
         committed = true;
         try {
-          await emit?.({
+          await tell({
             ...event,
             type: "credential.operation.completed",
             resultDigest,
@@ -311,7 +326,7 @@ export const createCredentialOperationBroker = ({
           throw Error("Credential delivery completed but audit is unavailable");
         await store.finish(q.grantId, claim.attempt).catch(() => {});
         try {
-          await emit?.({
+          await tell({
             ...event,
             type: "credential.operation.completed",
             status: "uncertain",

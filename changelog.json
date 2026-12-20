@@ -5,6 +5,19 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "`@absolutejs/secrets/health`: eleven health checks for lookups, required secrets, the encrypted file, rotation, the app's hooks and credentials for agents. They tell a wrong master key, a lock left behind, a listener still on an old secret and agent actions that wait for a person, and need nothing wired.",
+					"symbols": [
+						"createSecretsHealthChecks"
+					]
+				}
+			],
+			"date": "2026-12-20",
+			"version": "0.12.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Migrate to the v2 store, assign tenant paths, project results and supply a stable request key. See the 0.11 migration guide.",

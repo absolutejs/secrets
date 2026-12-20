@@ -5,6 +5,12 @@ import type {
   CredentialOperationInput,
 } from "./operations";
 import { digest } from "@absolutejs/agency";
+import {
+  recordDeliveries,
+  recordSecretsProblem,
+  secretsPartId,
+  watchSecrets,
+} from "./healthLog";
 
 export type Delivery = {
   key: string;
@@ -129,7 +135,33 @@ export function authorize(
   );
   return origin;
 }
-export function grantStore(db: Persistence): CredentialGrantStore {
+/** A second grant under one ID is the caller's mistake, not the store's. */
+const isTaken = (error: unknown) =>
+  error instanceof Error && error.message === "Grant ID already used";
+
+const watched = (store: Persistence, part: string): Persistence => ({
+  getPending: (actionId) =>
+    watchSecrets("grants", part, () => store.getPending(actionId)),
+  insert: (state) =>
+    watchSecrets("grants", part, () => store.insert(state), isTaken),
+  putPending: (pending) =>
+    watchSecrets("grants", part, () => store.putPending(pending)),
+  read: async (grantId) => {
+    const state = await watchSecrets("grants", part, () => store.read(grantId));
+    if (state) recordDeliveries(grantId, state.deliveries);
+    return state;
+  },
+  replace: async (grantId, expected, state) => {
+    const replaced = await watchSecrets("grants", part, () =>
+      store.replace(grantId, expected, state),
+    );
+    if (replaced) recordDeliveries(grantId, state.deliveries);
+    return replaced;
+  },
+});
+export function grantStore(persistence: Persistence): CredentialGrantStore {
+  const part = `${secretsPartId(persistence)}`;
+  const db = watched(persistence, part);
   const mutate = async <T>(grantId: string, update: (s: State) => T) => {
     for (let tries = 0; tries < 16; tries++) {
       const state = await db.read(grantId);
@@ -141,6 +173,7 @@ export function grantStore(db: Persistence): CredentialGrantStore {
       const rev = state.revision++;
       if (await db.replace(grantId, rev, state)) return structuredClone(result);
     }
+    recordSecretsProblem("grants", part, "busy");
     throw Error("Credential store busy");
   };
   return {
