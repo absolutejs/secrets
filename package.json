@@ -1,6 +1,6 @@
 {
   "name": "@absolutejs/secrets",
-  "version": "0.12.2",
+  "version": "0.13.0",
   "description": "Host-side secret broker for multi-tenant Bun runtimes. Pluggable adapters (env-var, in-memory, composite, encrypted-file); audit hook per resolve; safe fingerprints for logs; redact() walks known secrets out of arbitrary text before it lands in a log sink.",
   "repository": {
     "type": "git",
@@ -48,7 +48,7 @@
     "typebox": "^1.4.8"
   },
   "peerDependencies": {
-    "@absolutejs/agency": ">=0.8.0 <0.9.0",
+    "@absolutejs/agency": ">=0.9.0 <0.10.0",
     "@absolutejs/health": ">=0.6.0 <0.8.0"
   },
   "peerDependenciesMeta": {
@@ -57,7 +57,7 @@
     }
   },
   "devDependencies": {
-    "@absolutejs/agency": "0.8.0",
+    "@absolutejs/agency": "0.9.0",
     "@absolutejs/changelog": "^0.9.1",
     "@absolutejs/health": "0.7.0",
     "@electric-sql/pglite": "0.5.16",

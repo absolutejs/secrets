@@ -5,6 +5,23 @@
 		{
 			"changes": [
 				{
+					"kind": "breaking",
+					"migration": {
+						"instruction": "Use Agency 0.9 with a tenant-bound instance, operation authorization, trusted live policy revision and protected results. Review legacy pending actions offline and reissue approvals. Reuse a stable business key and exact inputs. Never automatically resubmit uncertain work.",
+						"manual": true
+					},
+					"summary": "Migrate to tenant-scoped Agency 0.9 with fenced execution and protected result replay.",
+					"symbols": [
+						"createCredentialOperationBroker"
+					]
+				}
+			],
+			"date": "2026-12-22",
+			"version": "0.13.0"
+		},
+		{
+			"changes": [
+				{
 					"kind": "fixed",
 					"summary": "Accepts Telemetry 0.4 or 0.5 (range >=0.4.0 <0.6.0), so an app still on Telemetry 0.4 installs one copy. Secrets uses only tracerOrNoop, ABS_ATTRS and the TracerProvider type, which both versions share."
 				}

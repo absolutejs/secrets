@@ -364,6 +364,7 @@ export const createCredentialOperationBroker = ({
     const lease = await agency.issueLease(action.actionId);
     const execution = await agency.execute({
       executor: "credential-provider:" + grant.provider,
+      actionId: action.actionId,
       leaseId: lease.leaseId,
       run: () => perform(action.actionId),
     });

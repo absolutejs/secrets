@@ -1,3 +1,4 @@
+import { createMemoryAgencyResults } from "@absolutejs/agency";
 import { describe, expect, test } from "bun:test";
 import {
   allowAllPolicy,
@@ -133,6 +134,10 @@ describe("credential operation broker", () => {
 
   test("runs an allowed operation through a single-use agency lease", async () => {
     const agency = createAgency({
+      tenantId: "fixture",
+      policyRevision: () => "v1",
+      authorize: () => true,
+      results: createMemoryAgencyResults(),
       now: () => 100,
       policy: allowAllPolicy(),
       store: createMemoryAgencyStore(),
@@ -153,6 +158,10 @@ describe("credential operation broker", () => {
   test("persists requestable denials for approval and resume", async () => {
     let approved = false;
     const agency = createAgency({
+      tenantId: "fixture",
+      policyRevision: () => "v1",
+      authorize: () => true,
+      results: createMemoryAgencyResults(),
       now: () => 100,
       policy: {
         evaluate: ({ approval }) =>

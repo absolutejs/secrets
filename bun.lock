@@ -10,7 +10,7 @@
         "typebox": "^1.4.8",
       },
       "devDependencies": {
-        "@absolutejs/agency": "0.8.0",
+        "@absolutejs/agency": "0.9.0",
         "@absolutejs/changelog": "^0.9.1",
         "@absolutejs/health": "0.7.0",
         "@electric-sql/pglite": "0.5.16",
@@ -20,7 +20,7 @@
         "typescript": "6.0.3",
       },
       "peerDependencies": {
-        "@absolutejs/agency": ">=0.8.0 <0.9.0",
+        "@absolutejs/agency": ">=0.9.0 <0.10.0",
         "@absolutejs/health": ">=0.6.0 <0.8.0",
       },
       "optionalPeers": [
@@ -29,7 +29,7 @@
     },
   },
   "packages": {
-    "@absolutejs/agency": ["@absolutejs/agency@0.8.0", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" }, "peerDependencies": { "drizzle-orm": ">=1.0.0-rc.6 <2" } }, "sha512-NaIYBgw8+2C4X7/UDzJVhUo7VwGo1gLsCmGmSGtu75vqO3F7c+cIe0jsi5khElnpnkt5lJbhzjfVYYZ54dPXrw=="],
+    "@absolutejs/agency": ["@absolutejs/agency@0.9.0", "", { "dependencies": { "@absolutejs/manifest": "^0.10.0", "typebox": "^1.4.8" }, "peerDependencies": { "@absolutejs/health": ">=0.6.0 <0.8.0", "drizzle-orm": ">=1.0.0-rc.6 <2" }, "optionalPeers": ["@absolutejs/health"] }, "sha512-BUCcPOac2z3e1CG/zlC/Z7YGJQ7H3bGquD1i1s3nyQzTvzqDwIRdbyG9fb1Mx+R0E2kf3CzPoeCTtXBPmq9ByQ=="],
 
     "@absolutejs/changelog": ["@absolutejs/changelog@0.9.1", "", { "dependencies": { "typescript": "^5.8.3" }, "bin": { "absolute-changelog": "dist/cli.js" } }, "sha512-IwTgqv/kf8jIdOQnQJaBvdo0a+fBy8jxdKf5dVXwXcEKxtIO7DH5Nssg1hR0alOBksw4vxn8WlLTa4qpvg7UaA=="],
 
