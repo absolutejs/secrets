@@ -5,6 +5,16 @@
 		{
 			"changes": [
 				{
+					"kind": "fixed",
+					"summary": "Accepts Telemetry 0.4 or 0.5 (range >=0.4.0 <0.6.0), so an app still on Telemetry 0.4 installs one copy. Secrets uses only tracerOrNoop, ABS_ATTRS and the TracerProvider type, which both versions share."
+				}
+			],
+			"date": "2026-12-21",
+			"version": "0.12.2"
+		},
+		{
+			"changes": [
+				{
 					"kind": "changed",
 					"summary": "Upgrade the shared tracing dependency to Telemetry 0.5 and verify the tracing integration."
 				}
