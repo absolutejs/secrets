@@ -1,3 +1,4 @@
+import { tablesOf, type SecretsTables } from "./tables";
 import type {
   CredentialGrant,
   CredentialGrantStore,
@@ -15,22 +16,17 @@ export type SecretsSqlClient = {
   ) => Promise<SecretsSqlResult<Row>>;
 };
 
-const namespaceOf = (namespace: string) => {
-  if (!/^[a-z_][a-z0-9_]*$/.test(namespace))
-    throw new Error("Secrets PostgreSQL namespace must be a simple identifier");
-  return namespace;
-};
-
 import { grantStore, type State } from "./grantStore";
-export const credentialGrantsPostgresSchemaSql = (namespace = "secrets") => {
-  const ns = namespaceOf(namespace);
-  return `CREATE SCHEMA IF NOT EXISTS ${ns};
- CREATE TABLE IF NOT EXISTS ${ns}.credential_grants_v2 (
+export const credentialGrantsPostgresSchemaSql = (
+  namespace: SecretsTables = "secrets",
+) => {
+  const { at, create } = tablesOf(namespace);
+  return `${create} CREATE TABLE IF NOT EXISTS ${at}credential_grants_v2 (
  grant_id text PRIMARY KEY, revision bigint NOT NULL CHECK(revision >= 0), data jsonb NOT NULL,
  CHECK (data->'grant'->>'grantId'=grant_id),CHECK ((data->>'revision')::bigint=revision)
  );
- CREATE TABLE IF NOT EXISTS ${ns}.pending_operations_v2 (
- action_id text PRIMARY KEY, grant_id text NOT NULL REFERENCES ${ns}.credential_grants_v2(grant_id), data jsonb NOT NULL
+ CREATE TABLE IF NOT EXISTS ${at}pending_operations_v2 (
+ action_id text PRIMARY KEY, grant_id text NOT NULL REFERENCES ${at}credential_grants_v2(grant_id), data jsonb NOT NULL
  );`;
 };
 export const createPostgresCredentialGrantStore = ({
@@ -38,11 +34,11 @@ export const createPostgresCredentialGrantStore = ({
   namespace = "secrets",
 }: {
   client: SecretsSqlClient;
-  namespace?: string;
+  namespace?: SecretsTables;
 }): CredentialGrantStore => {
-  const ns = namespaceOf(namespace);
-  const grants = ns + ".credential_grants_v2",
-    pending = ns + ".pending_operations_v2";
+  const { at } = tablesOf(namespace);
+  const grants = at + "credential_grants_v2",
+    pending = at + "pending_operations_v2";
   return grantStore({
     insert: async (state) => {
       const result = await client.query(

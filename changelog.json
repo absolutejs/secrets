@@ -5,6 +5,27 @@
 		{
 			"changes": [
 				{
+					"kind": "added",
+					"summary": "Tables can live under a prefix in the connection's own schema, for an app that may not create schemas",
+					"symbols": [
+						"SecretsTables"
+					]
+				},
+				{
+					"kind": "changed",
+					"summary": "Take { prefix } as well as a schema name; nothing changes for current callers",
+					"symbols": [
+						"createPostgresCredentialGrantStore",
+						"credentialGrantsPostgresSchemaSql"
+					]
+				}
+			],
+			"date": "2026-12-28",
+			"version": "0.13.1"
+		},
+		{
+			"changes": [
+				{
 					"kind": "breaking",
 					"migration": {
 						"instruction": "Use Agency 0.9 with a tenant-bound instance, operation authorization, trusted live policy revision and protected results. Review legacy pending actions offline and reissue approvals. Reuse a stable business key and exact inputs. Never automatically resubmit uncertain work.",
