@@ -331,6 +331,21 @@ each instance reports what it saw itself.
 - **`@absolutejs/router`** — no direct relationship; runs upstream of the broker.
 - **`@absolutejs/metering`** — `audit` can sink directly into the metering pipeline so credential lookups are billable observability events.
 
+## Apps that may not create schemas
+
+On a shared database an app usually owns one schema and may not make more. Pass
+a prefix instead of a schema name, to the SQL and to every store:
+
+```ts
+const tables = { prefix: "secrets" };
+
+credentialGrantsPostgresSchemaSql(tables);
+// and `namespace: tables` when you create a store
+```
+
+The tables are then made in the connection's own schema, as `secrets_…`. A prefix
+is at most 16 lowercase letters, digits and underscores.
+
 ## License
 
 BSL 1.1 with a named carveout for the hosted secrets-management / credential-broker / runtime-secrets-injection category (AWS Secrets Manager, HashiCorp Vault Cloud, Doppler, 1Password Secrets, Infisical, GCP Secret Manager, Azure Key Vault, Akeyless, Cloudflare Workers Secrets, Vercel Environment Variables as a product). See [LICENSE](./LICENSE). Change Date: 4 years from first release; Change License: Apache 2.0.
